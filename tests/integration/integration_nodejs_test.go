@@ -16,6 +16,7 @@ package ints
 
 import (
 	"archive/tar"
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
@@ -2469,17 +2470,53 @@ new pulumi.CustomResource("testprovider:index:Random", "example", { length: 5 })
 			originalHome := e.HomePath
 			e.HomePath = t.TempDir()
 			t.Cleanup(func() { e.HomePath = originalHome })
+			_, _ = e.RunCommand("pulumi", "stack", "init", "dev")
 
 			_, stderr := e.RunCommandExpectError("pulumi", "install", "--no-dependencies")
 			require.Contains(t, stderr, "invalid checksum")
+			stdout, stderr := e.RunCommandExpectError("pulumi", "preview", "--skip-plugin-pre-install")
+			require.Contains(t, stdout+stderr, "invalid checksum")
+			require.NotContains(t, stdout+stderr, "install the plugin using")
 			after, err := os.ReadFile(lockPath)
 			require.NoError(t, err)
 			assert.Equal(t, badLock, string(after))
 
 			e.WriteTestFile("pulumi.lock", string(lock))
-			_, _ = e.RunCommand("pulumi", "install", "--no-dependencies")
+			_, _ = e.RunCommand("pulumi", "preview", "--skip-plugin-pre-install")
 			require.FileExists(t,
 				filepath.Join(e.HomePath, "plugins", "resource-testprovider-v"+version, filepath.Base(binaryPath)))
+
+			// A developer can attach to a running provider even if the lock has no entry for it.
+			provider := exec.CommandContext(t.Context(), binaryPath)
+			portOutput, err := provider.StdoutPipe()
+			require.NoError(t, err)
+			require.NoError(t, provider.Start())
+			t.Cleanup(func() {
+				_ = provider.Process.Kill()
+				_ = provider.Wait()
+			})
+			var port int
+			_, err = fmt.Fscan(bufio.NewReader(portOutput), &port)
+			require.NoError(t, err)
+			e.SetEnvVars(fmt.Sprintf("PULUMI_DEBUG_PROVIDERS=testprovider:%d", port))
+			e.WriteTestFile("pulumi.lock", "version = 0\n")
+			const override = `PULUMI_DEBUG_PROVIDERS overrides pulumi.lock for provider "testprovider"`
+			stdout, stderr = e.RunCommand("pulumi", "preview")
+			assert.Contains(t, stdout+stderr, override)
+			stdout, stderr = e.RunCommand("pulumi", "preview", "--skip-plugin-pre-install")
+			assert.Contains(t, stdout+stderr, override)
+
+			// The same run still requires a lock entry for every other provider.
+			e.WriteTestFile("index.js", fmt.Sprintf(`
+const pulumi = require(%q);
+new pulumi.CustomResource("testprovider:index:Random", "example", { length: 5 });
+new pulumi.CustomResource("other:index:Thing", "other", {}, { version: "1.0.0" });
+`, filepath.ToSlash(coreSDK)))
+			stdout, stderr = e.RunCommandExpectError("pulumi", "preview", "--skip-plugin-pre-install")
+			assert.Contains(t, stdout+stderr, "provider other@1.0.0 is missing from pulumi.lock")
+			after, err = os.ReadFile(lockPath)
+			require.NoError(t, err)
+			assert.Equal(t, "version = 0\n", string(after))
 		})
 	}
 }
