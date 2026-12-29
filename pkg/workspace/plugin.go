@@ -53,6 +53,10 @@ type InstallPluginError struct {
 }
 
 func (err *InstallPluginError) Error() string {
+	if err.Spec.RequireExactCacheMatch {
+		return fmt.Sprintf("could not download and install %s plugin %s: %v", err.Spec.Kind, err.Spec, err.Err)
+	}
+
 	var server string
 	if err.Spec.PluginDownloadURL != "" {
 		server = " --server " + err.Spec.PluginDownloadURL

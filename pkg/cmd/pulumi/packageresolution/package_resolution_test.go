@@ -24,6 +24,7 @@ import (
 	"github.com/blang/semver"
 	"github.com/pulumi/pulumi/pkg/v3/pluginstorage"
 	"github.com/pulumi/pulumi/pkg/v3/registry"
+	"github.com/pulumi/pulumi/pkg/v3/workspace/lockfile"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/apitype"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/workspace"
 	"github.com/stretchr/testify/assert"
@@ -35,6 +36,21 @@ func installStateOf(has bool) pluginstorage.InstallState {
 		return pluginstorage.PluginInstalled
 	}
 	return pluginstorage.PluginNotInstalled
+}
+
+func TestLockedRegistryPackageRequiresVersion(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	require.NoError(t, lockfile.Write(root, nil))
+	lock, err := lockfile.Load(root)
+	require.NoError(t, err)
+
+	// No registry is available. The resolver must reject the request before consulting it.
+	_, err = Resolve(t.Context(), nil, pluginstorage.MockContext{}, workspace.PackageSpec{
+		Source: "pulumi/example/example",
+	}, Options{ProviderLock: lock, ResolveWithRegistry: true})
+	require.ErrorContains(t, err, `cannot resolve registry package "pulumi/example/example" without a version`)
 }
 
 func TestResolvePackage(t *testing.T) {
